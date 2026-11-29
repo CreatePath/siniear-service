@@ -59,6 +59,26 @@ FCM 응답이 유실되면 같은 칭호 ID로 재시도한다. Android 알림 �
 
 ## 검증
 
+### 브라우저에서 직접 인터뷰하기
+
+`.env`의 `GEMINI_API_KEY`와 `GEMINI_INTERVIEW_MODEL`을 사용해 로컬 전용 화면을 연다.
+아래 컨테이너는 운영 API와 분리되어 있으며 브라우저의 ‘인터뷰 시작’부터 실제 모델을 호출한다.
+
+```powershell
+docker compose run --rm -d --no-deps --name siniear-interview-playground -p 127.0.0.1:8865:8000 -e INTERVIEW_PROVIDER=gemini service uvicorn scripts.interview_playground:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app/app --reload-dir /app/scripts --no-access-log --log-level critical
+```
+
+`http://127.0.0.1:8865`에서 답변·건너뛰기·최종 프로필 JSON을 확인한다. Enter는 전송,
+Shift+Enter는 줄바꿈이다. 모델 오류 시 같은 입력으로 재시도할 수 있다. 프롬프트 파일을
+저장하면 서버가 자동으로 다시 읽으며, 화면의 ‘대화 초기화’로 처음부터 시험한다.
+모델명 등 `.env` 값을 바꿨다면 컨테이너를 중지하고 위 명령으로 다시 실행한다.
+
+답변은 Gemini에 전송된다. 테스트 앱은 DB를 사용하지 않으며 대화를 파일·로그에 저장하지
+않는다. 화면의 대화는 브라우저 메모리에만 있으므로 새로고침하면 지워진다. API 키는 서버에만
+둔다. 사용 후 `docker stop siniear-interview-playground`로 중지한다.
+
+### 합성 사례로 모델 품질 점검
+
 실제 Gemini 품질 점검은 사용자가 유료 호출을 허용한 경우에만 실행한다. 아래 도구는 합성
 사례만 사용하고 DB를 읽거나 쓰지 않는다. `--model`은 `.env`의 `GEMINI_INTERVIEW_MODEL`과
 같은 값을 지정한다. 예전 `GEMINI_SUMMARY_MODEL`은 현재 인터뷰 설정으로 읽히지 않는다.

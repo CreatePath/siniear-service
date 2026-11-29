@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>신이어 · 인터뷰 테스트</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f7f4;color:#223328;font:18px/1.65 system-ui,sans-serif}
+main{max-width:850px;margin:40px auto;padding:0 20px}h1{font-size:30px;margin:0}p{margin:8px 0}
+.muted{color:#66746b;font-size:14px}.bar{display:flex;align-items:center;justify-content:space-between;gap:12px}
+#chat{display:flex;flex-direction:column;gap:18px;margin:28px 0}.bubble{max-width:88%;padding:18px 22px;border-radius:20px;white-space:pre-wrap;background:white;border:1px solid #e0e6de}
+.user{align-self:flex-end;background:#e1efdf;border:0}.label{display:block;font-size:12px;color:#607365;margin-bottom:5px}
+button{font:inherit;border:0;border-radius:12px;padding:11px 20px;background:#226d3c;color:white;cursor:pointer}
+button.secondary{background:white;color:#31583c;border:1px solid #d3dfd0}button:disabled{opacity:.45;cursor:default}
+textarea{width:100%;resize:vertical;min-height:110px;font:inherit;padding:16px;border-radius:14px;border:1px solid #b8c9b8;background:white}
+textarea:focus{outline:2px solid #5e956c}#status{min-height:32px;color:#31583c}#error{color:#9e352a}
+#draft{padding:22px;background:white;border-radius:18px;margin-top:26px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:15px}
+[hidden]{display:none!important}#controls{display:flex;justify-content:flex-end;gap:10px;margin-top:10px}
+@media(max-width:600px){main{margin:20px auto}.bubble{max-width:96%}.bar{align-items:flex-start}h1{font-size:25px}}
+</style>
+<main>
+  <div class="bar"><h1>나의 두 번째 명함</h1><button id="reset" class="secondary">대화 초기화</button></div>
+  <p>Gemini와 직접 이야기하며 프로필을 만들어 보세요.</p>
+  <p class="muted" id="model">모델 설정을 확인하고 있습니다.</p>
+  <p class="muted">답변은 Gemini에 전송됩니다. 이 테스트는 대화를 DB·파일에 저장하지 않으며, 새로고침하면 사라집니다.</p>
+  <div id="chat" aria-live="polite"></div>
+  <button id="start">인터뷰 시작</button>
+  <form id="form" hidden>
+    <label for="answer" class="muted">내 답변</label>
+    <textarea id="answer" maxlength="2000" placeholder="편하게 이야기해 주세요. Enter로 전송, Shift+Enter로 줄바꿈"></textarea>
+    <div id="controls"><button type="button" id="skip" class="secondary">건너뛰기</button><button id="send">답변 보내기</button></div>
+  </form>
+  <p id="status" role="status"></p>
+  <div id="error" hidden><span id="error-text"></span> <button id="retry" class="secondary">다시 시도</button></div>
+  <section id="draft" hidden><h2>프로필 초안</h2><p class="muted">대화에서 정리한 결과입니다. 정확한지 직접 확인해 보세요.</p><pre id="json"></pre></section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let turns = [], question = null, pending = null, busy = false;
+async function config() {
+  try {
+    const data = await (await fetch('/config')).json();
+    $('model').textContent = `${data.model || '모델 미설정'} · ${data.provider} · 프롬프트 ${data.prompt_version}`;
+  } catch { $('model').textContent = '테스트 서버에 연결할 수 없습니다.'; }
+}
+function bubble(text, user) {
+  const box = document.createElement('div'); box.className = 'bubble' + (user ? ' user' : '');
+  const label = document.createElement('span'); label.className = 'label'; label.textContent = user ? '나' : 'Gemini';
+  box.append(label, document.createTextNode(text)); $('chat').append(box);
+}
+function lock(value) {
+  busy = value;
+  ['start','send','skip','reset','retry','answer'].forEach(id => $(id).disabled = value);
+  $('status').textContent = value ? 'Gemini가 답변을 준비하고 있어요…' : '';
+}
+async function request(candidate, reply) {
+  if (busy) return;
+  pending = {candidate, reply}; lock(true); $('error').hidden = true;
+  try {
+    const response = await fetch('/step', {method:'POST',headers:{'Content-Type':'application/json','X-Interview-Playground':'1'},body:JSON.stringify({turns:candidate})});
+    const data = await response.json();
+    if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : '요청을 처리하지 못했습니다.');
+    if (candidate.length > turns.length) bubble(reply === null ? '(건너뛰기)' : reply, true);
+    turns = candidate; question = data.next_question; pending = null; $('answer').value = '';
+    $('start').hidden = true; $('form').hidden = !question;
+    if (question) bubble(question.text, false);
+    else { $('draft').hidden = false; $('json').textContent = JSON.stringify(data.draft, null, 2); }
+    await config();
+  } catch (error) { $('error-text').textContent = error.message; $('error').hidden = false; }
+  finally { lock(false); if(question) $('answer').focus(); }
+  (question ? $('form') : $('draft').hidden ? $('error') : $('draft')).scrollIntoView({behavior:'smooth',block:'nearest'});
+}
+function answer(skip) {
+  if (!question || busy) return;
+  const reply = skip ? null : $('answer').value.trim();
+  if (!skip && !reply) { $('answer').focus(); return; }
+  request([...turns, {question, answer:reply}], reply);
+}
+$('start').onclick = () => request([], null);
+$('form').onsubmit = event => { event.preventDefault(); answer(false); };
+$('skip').onclick = () => answer(true);
+$('retry').onclick = () => { if(pending) request(pending.candidate, pending.reply); };
+$('answer').onkeydown = event => { if(event.key==='Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); answer(false); } };
+$('reset').onclick = () => { turns=[]; question=null; pending=null; $('chat').replaceChildren(); $('json').textContent=''; $('answer').value=''; $('form').hidden=true; $('draft').hidden=true; $('error').hidden=true; $('start').hidden=false; config(); };
+config();
+</script>
+</html>
