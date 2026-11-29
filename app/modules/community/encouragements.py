@@ -7,13 +7,14 @@ from sqlalchemy.dialects.postgresql import insert
 from app.core.errors import DomainError
 from app.core.idempotency import remember, replay
 from app.core.pagination import paginate
-from app.db.models import Group, Meeting, Registration
+from app.db.models import Meeting, Registration
 from app.db.models.encouragement import Encouragement, MessageTag, Tag
 from app.db.models.exchange import Exchange
 from app.db.models.interview import Card
 from app.db.models.membership import Membership
 from app.modules.community.encouragement_schemas import Inbox, MessageView, TagCount
-from app.modules.meetings.repository import accessible_groups, get_meeting
+from app.modules.groups.repository import active_memberships, require_active_member
+from app.modules.meetings.repository import get_meeting
 from app.modules.meetings.service import now
 
 CREATE = "encouragement.create"
@@ -200,19 +201,21 @@ def tag_totals(session, group_id, recipient_id):
     ).all()
 
 
-def inbox(session, group_id, recipient_id, limit, cursor):
+def inbox(session, group_id, viewer_id, limit, cursor, *, recipient_id=None):
     with session.begin():
         session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-        if not session.scalar(
-            select(Group.id).where(
-                Group.id == group_id,
-                Group.status == "active",
-                Group.id.in_(accessible_groups(recipient_id)),
-            )
-        ):
-            raise DomainError(
-                403, "MEMBERSHIP_REQUIRED", "가입한 동호회의 받은 응원을 조회할 수 있습니다."
-            )
+        require_active_member(session, group_id, viewer_id)
+        recipient_id = recipient_id or viewer_id
+        scope = ["received_encouragements", group_id, recipient_id]
+        if recipient_id != viewer_id:
+            if (
+                session.scalar(
+                    active_memberships(recipient_id).where(Membership.group_id == group_id)
+                )
+                is None
+            ):
+                raise DomainError(404, "GROUP_MEMBER_NOT_FOUND", "동호회 회원을 찾을 수 없습니다.")
+            scope.append(viewer_id)
         rows, after = paginate(
             session,
             received_messages(group_id, recipient_id),
@@ -221,7 +224,7 @@ def inbox(session, group_id, recipient_id, limit, cursor):
             limit=limit,
             cursor=cursor,
             descending=True,
-            scope=["received_encouragements", group_id, recipient_id],
+            scope=scope,
         )
         totals = dict(tag_totals(session, group_id, recipient_id))
         return Inbox(

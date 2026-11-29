@@ -22,6 +22,7 @@ from app.modules.groups.repository import (
     group_view,
     issue_membership,
     pending,
+    require_active_member,
 )
 from app.modules.groups.schemas import GroupResponse
 from app.modules.meetings.service import require_active, require_owner
@@ -51,6 +52,11 @@ class MembershipView(BaseModel):
     senior_id: UUID
     joined_at: datetime
     card_id: UUID
+
+
+class GroupMember(BaseModel):
+    senior_id: UUID
+    nickname: str
 
 
 class Title(BaseModel):
@@ -155,6 +161,31 @@ def review(
         row.status, row.resolved_at, row.reviewed_by = data.status, at, actor.senior_id
         session.flush()
         return application(session, row)
+
+
+@router.get("/groups/{group_id}/members")
+def list_group_members(
+    group_id: UUID, actor: Actor, session: Database, limit: Limit = 20, cursor: Cursor = None
+) -> Page[GroupMember]:
+    with session.begin():
+        session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        require_active_member(session, group_id, actor.senior_id)
+        rows, after = paginate(
+            session,
+            select(Membership.id, Membership.joined_at, Membership.senior_id, Senior.nickname)
+            .join(Senior, Senior.id == Membership.senior_id)
+            .where(Membership.group_id == group_id, Membership.left_at.is_(None)),
+            column=Membership.joined_at,
+            id_column=Membership.id,
+            limit=limit,
+            cursor=cursor,
+            scope=["group_members", group_id, actor.senior_id],
+            mappings=True,
+        )
+        return Page(
+            items=[GroupMember(senior_id=r.senior_id, nickname=r.nickname) for r in rows],
+            next_cursor=after,
+        )
 
 
 @router.get("/me/memberships")

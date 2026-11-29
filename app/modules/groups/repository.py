@@ -22,6 +22,16 @@ def active_memberships(senior_id):
     return select(Membership).where(Membership.senior_id == senior_id, Membership.left_at.is_(None))
 
 
+def require_active_member(session, group_id, senior_id):
+    member = (
+        active_memberships(senior_id)
+        .join(Group, Group.id == Membership.group_id)
+        .where(Group.id == group_id, Group.status == "active")
+    )
+    if session.scalar(member) is None:
+        raise DomainError(403, "MEMBERSHIP_REQUIRED", "가입한 동호회 회원만 조회할 수 있습니다.")
+
+
 def pending(group_id, senior_id):
     return select(JoinRequest).where(
         JoinRequest.group_id == group_id,

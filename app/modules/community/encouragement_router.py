@@ -47,3 +47,18 @@ def inbox(
     group_id: UUID, actor: Actor, session: Database, limit: Limit = 20, cursor: Cursor = None
 ) -> Inbox:
     return encouragements.inbox(session, group_id, actor.senior_id, limit, cursor)
+
+
+@router.get("/groups/{group_id}/members/{senior_id}/encouragements")
+def member_inbox(
+    group_id: UUID,
+    senior_id: UUID,
+    actor: Actor,
+    session: Database,
+    limit: Limit = 20,
+    cursor: Cursor = None,
+) -> Inbox:
+    """같은 동호회의 현재 회원이 받은 응원과 태그별 횟수를 조회한다."""
+    return encouragements.inbox(
+        session, group_id, actor.senior_id, limit, cursor, recipient_id=senior_id
+    )
