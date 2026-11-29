@@ -59,6 +59,24 @@ FCM 응답이 유실되면 같은 칭호 ID로 재시도한다. Android 알림 �
 
 ## 검증
 
+실제 Gemini 품질 점검은 사용자가 유료 호출을 허용한 경우에만 실행한다. 아래 도구는 합성
+사례만 사용하고 DB를 읽거나 쓰지 않는다. `--model`은 `.env`의 `GEMINI_INTERVIEW_MODEL`과
+같은 값을 지정한다. 예전 `GEMINI_SUMMARY_MODEL`은 현재 인터뷰 설정으로 읽히지 않는다.
+이미 실행 중인 컨테이너는 `.env` 수정만으로 환경이 바뀌지 않지만, 이 도구는 지정한 모델과
+Gemini 공급자를 평가 프로세스에만 적용한다.
+
+```powershell
+docker compose exec service python -m scripts.evaluate_interview --model gemini-3.1-flash-lite --output /tmp/interview-evaluation.json --allow-paid --max-calls 40
+```
+
+`--case brief` 등으로 사례를 고를 수 있다. `--retries 1`은 실패한 단계만 한 번 재시도하고,
+`--resume-from /tmp/interview-evaluation.json`은 같은 모델의 합성 문답을 이어서 평가한다.
+저장한 문답에서 요약만 다시 비교할 때는 `--summary-only`와 `--case`를 함께 지정한다.
+보고서에는 실제 요청 수·지연·오류·토큰 사용량·질문과 초안을 남긴다. 최대 호출 수에는 출력
+보완과 재시도도 포함한다. `--timeout`은 진단용 평가 프로세스에만 적용하므로 기본 20초의
+서비스 성공률과 구분한다. 사례 하나라도 미완료이면 종료 코드는 1이다. 사실 일치와 대화의
+자연스러움은 보고서의 사용자 답변과 질문·초안을 직접 대조해 판단한다.
+
 ```powershell
 docker compose exec service ruff check .
 docker compose exec service ruff format --check .
