@@ -98,13 +98,11 @@ def withdraw(session, user_id):
                         )
                     )
                     senior.nickname = "탈퇴 회원"
-                    senior.name = senior.activity_style = senior.job_title = None
+                    senior.name = senior.job_title = None
                     senior.card_name_mode = "nickname"
                     senior.region_code = ""
                     senior.interests = []
-                    senior.photo_id = senior.age_band = senior.experience = senior.disposition = (
-                        senior.intro
-                    ) = None
+                    senior.photo_id = senior.age_band = senior.experience = senior.intro = None
                     (
                         senior.strengths,
                         senior.can_share,

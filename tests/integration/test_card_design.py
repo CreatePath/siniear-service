@@ -22,6 +22,8 @@ def test_profile_design_preview_confirm_delete_recreate(api, db_engine):
         {"card_name_mode": "name"},
         {"activity_style": ["social"]},
         {"activity_style": "unknown"},
+        {"activity_style": "social"},
+        {"disposition": "차분하게 이야기 나눔"},
     ]:
         assert api.patch(path, headers=version, json=invalid).status_code == 422
     assert api.get(path).json()["name"] is None
@@ -33,7 +35,6 @@ def test_profile_design_preview_confirm_delete_recreate(api, db_engine):
         "profile": {
             "nickname": "별명",
             "card_name_mode": "name",
-            "activity_style": "social",
             "job_title": "직무",
         },
         "color_code": "#2062D1",
@@ -46,12 +47,12 @@ def test_profile_design_preview_confirm_delete_recreate(api, db_engine):
         "job_title": "직무",
         "region_code": "11110",
     }
-    assert api.get(path).json()["activity_style"] is None
+    assert {"activity_style", "disposition"}.isdisjoint(api.get(path).json())
     key = {"Idempotency-Key": "confirm"}
     result = api.post(interview + "/confirm", json=body, headers=key).json()
     card = result["card"]
     assert all(card[k] == v for k, v in preview.items()) and card["color_code"] == "#2062D1"
-    assert result["profile"]["activity_style"] == "social"
+    assert {"activity_style", "disposition"}.isdisjoint(result["profile"])
     url = "/api/cards/" + card["id"]
     assert api.patch(url, headers=version, json={"color_code": None}).status_code == 422
     assert (
@@ -62,7 +63,7 @@ def test_profile_design_preview_confirm_delete_recreate(api, db_engine):
         api.patch(
             path,
             headers={"If-Match": '"2"'},
-            json={"card_name_mode": "nickname", "activity_style": None},
+            json={"card_name_mode": "nickname"},
         ).status_code
         == 200
     )

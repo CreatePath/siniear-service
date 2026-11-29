@@ -12,7 +12,11 @@ router = APIRouter(prefix="/interviews", tags=["interviews"], responses=API_ERRO
 
 
 @router.post(
-    "", status_code=201, response_model_exclude_unset=True, dependencies=[Depends(empty_request)]
+    "",
+    status_code=201,
+    response_model_exclude_unset=True,
+    dependencies=[Depends(empty_request)],
+    responses={503: {"model": ErrorResponse}},
 )
 def start(actor: Actor, session: Database, key: Key) -> InterviewView:
     return service.start(session, actor, key)

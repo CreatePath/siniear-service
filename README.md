@@ -19,11 +19,17 @@ docker compose ps
 ## 개발 계정으로 개인 명함 만들기
 
 1. 등록된 합성 회원으로 `POST /api/interviews`를 호출한다. 시작·답변·확정 요청마다 작업별 `Idempotency-Key`를 지정하고 같은 요청을 재시도할 때 키를 유지한다.
-2. 응답의 `next_question.text`를 표시하고 `next_question.key`와 `version`으로 `POST /api/interviews/{interview_id}/answers`에 답변 또는 `skip: true`를 보낸다. 서버가 여섯 주 질문을 정해진 순서와 문구로 제시한다. Gemini는 앞선 답까지 보아도 현재 주제의 프로필을 사실대로 한 줄 적기 어려울 때 보충 질문을 한다. 기준과 예시는 [꼬리 질문 시스템 프롬프트](app/integrations/interview_model.py)의 `FOLLOW_UP_SYSTEM_PROMPT`에 있다. 보충은 주제당 최대 두 번이며 건너뛰면 다음 주제로 넘어간다. 기본 fake에서는 다섯 글자 미만의 답으로 두 차례 보충을 시연할 수 있다. 앱을 다시 열면 보관한 인터뷰 ID로 현재 질문이나 비공개 초안을 조회한다.
+2. 응답의 `next_question.text`를 표시하고 `next_question.key`와 `version`으로 `POST /api/interviews/{interview_id}/answers`에 답변 또는 `skip: true`를 보낸다. Gemini가 첫 질문·주제 순서·보충 질문을 전체 문답에 맞춰 작성한다. [시스템 프롬프트](app/integrations/interview_model.py)의 `CONVERSATION_SYSTEM_PROMPT`가 대화 원칙을 정한다. 최신 정책은 첫 질문 포함 주제당 최대 5회(보충 최대 4회), 여섯 주제 전체 최대 30회다. 이미 답한 주제는 다시 묻지 않고 일찍 마칠 수 있다. 건너뛰면 해당 주제를 마친다. 시작·건너뛰기도 모델 호출이 발생하므로 503이면 같은 멱등 키로 재시도한다. 기본 fake는 외부 호출 없는 정해진 예시이며 다섯 글자 미만의 답으로 최대 네 차례 보충을 시연할 수 있다. 앱 복귀 시 인터뷰 ID로 현재 질문·비공개 초안을 조회한다.
+
+   새 `draft`는 experience, strengths, interests, can_share, want_to_learn, activity_goals, intro를 모두 포함한다. 문자열에 근거가 없으면 null, 목록은 []다. 경험·목록 원소는 24자, 목록은 3개, 소개는 48자로 제한한다. 누락·형식 오류는 한 번 재생성하고 계속 실패하면 503이다. 미응답 사실을 만들어 채우지 않는다. 초안은 일곱 필드이며 기존 부분 초안과 질문 키는 호환된다. activity_style과 disposition은 제외한다. FE는 초안을 본인에게 보여주고 확인한 값만 확정 요청에 포함한다.
 3. `ready` 상태에서 사용자가 고친 `profile`, 템플릿, 공개 항목, 인터뷰·프로필·카드 버전을 같은 본문으로 `/preview`와 `/confirm`에 차례로 보낸다. 최초 확정은 `card_version: null`이다. 새 초안 생성 기준은 [요약 시스템 프롬프트](app/integrations/interview_model.py)의 `SUMMARY_SYSTEM_PROMPT`에 있다. 미리보기는 상태를 변경하지 않는다.
 4. `GET /api/me/cards`로 결과를 조회한다. 프로필·명함 수정 시 최근 버전을 따옴표로 감싼 `If-Match`를 보낸다.
 
 기본 `INTERVIEW_PROVIDER=fake`는 오프라인 시연용이다. 실제 모델은 서비스 환경에 `INTERVIEW_PROVIDER=gemini`, `GEMINI_INTERVIEW_MODEL`, `GEMINI_API_KEY`를 지정해야 호출한다. 개발 기본 키는 캐릭터 `default`·`leaf`, 개인 명함 템플릿 `default`·`classic`·`fresh_start`이다. 사진의 시연용 입력 한도는 JPEG/PNG 5 MiB, 1,200만 픽셀이다. 서버는 메타데이터를 제거하고 긴 변을 최대 2,048픽셀로 줄인 JPEG를 PostgreSQL에 보관한다. 사용자 탈퇴 시 업로드한 미연결 사진도 지운다.
+
+## 성향 필드 제거 전환
+
+최신 스키마 head는 `aa2611000010`이다. 프로필·인터뷰·명함에서 `activity_style`과 `disposition`을 제외하며, 구 필드를 요청하면 422다. 기존 저장 초안·명함을 읽을 때에도 두 항목을 제외한다. 기존 DB에는 구버전 서버와 작업자의 쓰기를 중지하고 백업한 뒤 `docker compose exec service alembic upgrade head`를 적용한다. 두 성향 컬럼, 초안의 해당 키, 명함 공개 목록의 해당 항목만 제거하며 다른 값·버전·교환 이력은 보존한다. downgrade는 빈 컬럼만 복구하므로 삭제 값과 공개 설정 복원에는 백업이 필요하다. 이번 로컬 작업에서는 격리 테스트 DB로 검증하며 실제 DB와 배포는 별도로 적용한다.
 
 ## 앱 연동
 
@@ -58,6 +64,44 @@ docker compose ps
 FCM 응답이 유실되면 같은 칭호 ID로 재시도한다. Android 알림 태그와 APNs collapse ID도 이 ID를 사용한다. FCM의 요청 수락과 기기의 실제 표시 여부는 구분한다. [FCM HTTP v1](https://firebase.google.com/docs/cloud-messaging/send/v1-api) · [Flutter 수신과 알림 탭](https://firebase.google.com/docs/cloud-messaging/flutter/receive-messages)
 
 ## 검증
+
+### 브라우저에서 직접 인터뷰하기
+
+`.env`의 `GEMINI_API_KEY`와 `GEMINI_INTERVIEW_MODEL`을 사용해 로컬 전용 화면을 연다.
+아래 컨테이너는 운영 API와 분리되어 있으며 브라우저의 ‘인터뷰 시작’부터 실제 모델을 호출한다.
+
+```powershell
+docker compose run --rm -d --no-deps --name siniear-interview-playground -p 127.0.0.1:8865:8000 -e INTERVIEW_PROVIDER=gemini service uvicorn scripts.interview_playground:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app/app --reload-dir /app/scripts --no-access-log --log-level critical
+```
+
+`http://127.0.0.1:8865`에서 답변·건너뛰기·최종 프로필 JSON을 확인한다. Enter는 전송,
+Shift+Enter는 줄바꿈이다. 모델 오류 시 같은 입력으로 재시도할 수 있다. 프롬프트 파일을
+저장하면 서버가 자동으로 다시 읽으며, 화면의 ‘대화 초기화’로 처음부터 시험한다.
+모델명 등 `.env` 값을 바꿨다면 컨테이너를 중지하고 위 명령으로 다시 실행한다.
+
+답변은 Gemini에 전송된다. 테스트 앱은 DB를 사용하지 않으며 대화를 파일·로그에 저장하지
+않는다. 화면의 대화는 브라우저 메모리에만 있으므로 새로고침하면 지워진다. API 키는 서버에만
+둔다. 사용 후 `docker stop siniear-interview-playground`로 중지한다.
+
+### 합성 사례로 모델 품질 점검
+
+실제 Gemini 품질 점검은 사용자가 유료 호출을 허용한 경우에만 실행한다. 아래 도구는 합성
+사례만 사용하고 DB를 읽거나 쓰지 않는다. `--model`은 `.env`의 `GEMINI_INTERVIEW_MODEL`과
+같은 값을 지정한다. 예전 `GEMINI_SUMMARY_MODEL`은 현재 인터뷰 설정으로 읽히지 않는다.
+이미 실행 중인 컨테이너는 `.env` 수정만으로 환경이 바뀌지 않지만, 이 도구는 지정한 모델과
+Gemini 공급자를 평가 프로세스에만 적용한다.
+
+```powershell
+docker compose exec service python -m scripts.evaluate_interview --model gemini-3.1-flash-lite --output /tmp/interview-evaluation.json --allow-paid --max-calls 40
+```
+
+`--case brief` 등으로 사례를 고를 수 있다. `--retries 1`은 실패한 단계만 한 번 재시도하고,
+`--resume-from /tmp/interview-evaluation.json`은 같은 모델의 합성 문답을 이어서 평가한다.
+저장한 문답에서 요약만 다시 비교할 때는 `--summary-only`와 `--case`를 함께 지정한다.
+보고서에는 실제 요청 수·지연·오류·토큰 사용량·질문과 초안을 남긴다. 최대 호출 수에는 출력
+보완과 재시도도 포함한다. `--timeout`은 진단용 평가 프로세스에만 적용하므로 기본 20초의
+서비스 성공률과 구분한다. 사례 하나라도 미완료이면 종료 코드는 1이다. 사실 일치와 대화의
+자연스러움은 보고서의 사용자 답변과 질문·초안을 직접 대조해 판단한다.
 
 ```powershell
 docker compose exec service ruff check .

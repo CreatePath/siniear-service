@@ -47,9 +47,14 @@ def changed():
     return DomainError(409, "CARD_CHANGED", "명함이 변경되었습니다.")
 
 
+def visible_fields(card):
+    # Older stored cards may still include retired profile fields before migration.
+    return [key for key in card.visible_fields if key not in {"activity_style", "disposition"}]
+
+
 def project_card(card, senior, *, photo_url=None, group_fields=None):
     fields = {}
-    for key in card.visible_fields:
+    for key in visible_fields(card):
         if key == "photo_url":
             value = photo_url or (
                 f"/api/me/profile-photos/{senior.photo_id}" if senior.photo_id else None
@@ -88,7 +93,7 @@ def render_card(session, card, *, owner=False, preview_offer=None):
     values = project_card(card, senior, photo_url=photo_url, group_fields=extras).model_dump()
     values["id"] = card.id
     if owner:
-        values.update(version=card.version, visible_fields=card.visible_fields)
+        values.update(version=card.version, visible_fields=visible_fields(card))
     if card.membership_id:
         if "title" in values["fields"]:
             values["fields"]["title_tier"] = title.tier
