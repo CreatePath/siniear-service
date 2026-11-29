@@ -21,11 +21,15 @@ docker compose ps
 1. 등록된 합성 회원으로 `POST /api/interviews`를 호출한다. 시작·답변·확정 요청마다 작업별 `Idempotency-Key`를 지정하고 같은 요청을 재시도할 때 키를 유지한다.
 2. 응답의 `next_question.text`를 표시하고 `next_question.key`와 `version`으로 `POST /api/interviews/{interview_id}/answers`에 답변 또는 `skip: true`를 보낸다. Gemini가 첫 질문·주제 순서·보충 질문을 전체 문답에 맞춰 작성한다. [시스템 프롬프트](app/integrations/interview_model.py)의 `CONVERSATION_SYSTEM_PROMPT`가 대화 원칙을 정한다. 최신 정책은 첫 질문 포함 주제당 최대 5회(보충 최대 4회), 여섯 주제 전체 최대 30회다. 이미 답한 주제는 다시 묻지 않고 일찍 마칠 수 있다. 건너뛰면 해당 주제를 마친다. 시작·건너뛰기도 모델 호출이 발생하므로 503이면 같은 멱등 키로 재시도한다. 기본 fake는 외부 호출 없는 정해진 예시이며 다섯 글자 미만의 답으로 최대 네 차례 보충을 시연할 수 있다. 앱 복귀 시 인터뷰 ID로 현재 질문·비공개 초안을 조회한다.
 
-   새 `draft`는 activity_style, experience, strengths, interests, can_share, want_to_learn, activity_goals, disposition, intro를 모두 포함한다. 문자열·선택값에 근거가 없으면 null, 목록은 []다. 경험·성향·목록 원소는 24자, 목록은 3개, 소개는 48자로 제한한다. 누락·형식 오류는 한 번 재생성하고 계속 실패하면 503이다. 미응답 사실을 만들어 채우지 않는다. 기존 부분 초안과 질문 키는 호환되며 DB 마이그레이션은 없다. FE는 초안을 본인에게 보여주고 확인한 값만 확정 요청에 포함한다.
+   새 `draft`는 experience, strengths, interests, can_share, want_to_learn, activity_goals, intro를 모두 포함한다. 문자열에 근거가 없으면 null, 목록은 []다. 경험·목록 원소는 24자, 목록은 3개, 소개는 48자로 제한한다. 누락·형식 오류는 한 번 재생성하고 계속 실패하면 503이다. 미응답 사실을 만들어 채우지 않는다. 초안은 일곱 필드이며 기존 부분 초안과 질문 키는 호환된다. activity_style과 disposition은 제외한다. FE는 초안을 본인에게 보여주고 확인한 값만 확정 요청에 포함한다.
 3. `ready` 상태에서 사용자가 고친 `profile`, 템플릿, 공개 항목, 인터뷰·프로필·카드 버전을 같은 본문으로 `/preview`와 `/confirm`에 차례로 보낸다. 최초 확정은 `card_version: null`이다. 새 초안 생성 기준은 [요약 시스템 프롬프트](app/integrations/interview_model.py)의 `SUMMARY_SYSTEM_PROMPT`에 있다. 미리보기는 상태를 변경하지 않는다.
 4. `GET /api/me/cards`로 결과를 조회한다. 프로필·명함 수정 시 최근 버전을 따옴표로 감싼 `If-Match`를 보낸다.
 
 기본 `INTERVIEW_PROVIDER=fake`는 오프라인 시연용이다. 실제 모델은 서비스 환경에 `INTERVIEW_PROVIDER=gemini`, `GEMINI_INTERVIEW_MODEL`, `GEMINI_API_KEY`를 지정해야 호출한다. 개발 기본 키는 캐릭터 `default`·`leaf`, 개인 명함 템플릿 `default`·`classic`·`fresh_start`이다. 사진의 시연용 입력 한도는 JPEG/PNG 5 MiB, 1,200만 픽셀이다. 서버는 메타데이터를 제거하고 긴 변을 최대 2,048픽셀로 줄인 JPEG를 PostgreSQL에 보관한다. 사용자 탈퇴 시 업로드한 미연결 사진도 지운다.
+
+## 성향 필드 제거 전환
+
+최신 스키마 head는 `aa2611000010`이다. 프로필·인터뷰·명함에서 `activity_style`과 `disposition`을 제외하며, 구 필드를 요청하면 422다. 기존 저장 초안·명함을 읽을 때에도 두 항목을 제외한다. 기존 DB에는 구버전 서버와 작업자의 쓰기를 중지하고 백업한 뒤 `docker compose exec service alembic upgrade head`를 적용한다. 두 성향 컬럼, 초안의 해당 키, 명함 공개 목록의 해당 항목만 제거하며 다른 값·버전·교환 이력은 보존한다. downgrade는 빈 컬럼만 복구하므로 삭제 값과 공개 설정 복원에는 백업이 필요하다. 이번 로컬 작업에서는 격리 테스트 DB로 검증하며 실제 DB와 배포는 별도로 적용한다.
 
 ## 앱 연동
 

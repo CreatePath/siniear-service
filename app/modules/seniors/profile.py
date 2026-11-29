@@ -14,11 +14,7 @@ Avatar = Literal["default", "leaf"]
 VersionHeader = Annotated[str, Header(pattern=r'^"[1-9][0-9]*"$', max_length=12)]
 
 
-ActivityStyle = Literal["active", "calm", "social"]
-
-
 class ProfileFields(Input):
-    activity_style: ActivityStyle | None = None
     job_title: Name | None = None
     card_name_mode: Literal["nickname", "name"] = "nickname"
     age_band: Name | None = None
@@ -30,7 +26,6 @@ class ProfileFields(Input):
     can_share: Interests = Field(default_factory=list)
     want_to_learn: Interests = Field(default_factory=list)
     activity_goals: Interests = Field(default_factory=list)
-    disposition: ShortText | None = None
     intro: ShortText | None = None
 
 

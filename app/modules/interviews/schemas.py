@@ -1,10 +1,17 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from app.core.schemas import Input, Interests, Name
-from app.modules.seniors.profile import ActivityStyle, ShortText
+from app.modules.seniors.profile import ShortText
 
 
 class Question(Input):
@@ -14,14 +21,12 @@ class Question(Input):
 
 
 class Draft(Input):
-    activity_style: ActivityStyle | None = None
     experience: ShortText | None = None
     strengths: Interests = Field(default_factory=list)
     interests: Interests = Field(default_factory=list)
     can_share: Interests = Field(default_factory=list)
     want_to_learn: Interests = Field(default_factory=list)
     activity_goals: Interests = Field(default_factory=list)
-    disposition: ShortText | None = None
     intro: ShortText | None = None
 
 
@@ -33,6 +38,13 @@ class InterviewView(BaseModel):
     profile_version: int
     next_question: Question | None
     draft: Draft | None
+
+    @field_validator("draft", mode="before")
+    @classmethod
+    def omit_retired_fields(cls, value):
+        if isinstance(value, dict):
+            return {k: v for k, v in value.items() if k not in {"activity_style", "disposition"}}
+        return value
 
 
 class Answer(Input):

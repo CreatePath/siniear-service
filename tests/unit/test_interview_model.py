@@ -187,6 +187,8 @@ def test_summary_repairs_missing_fields_and_retains_explicit_unknowns(gemini):
         {"intro": "합성 소개"},
         {**Draft().model_dump(), "intro": "가" * 49},
         {**Draft().model_dump(), "activity_style": "invalid"},
+        {**Draft().model_dump(), "activity_style": "social"},
+        {**Draft().model_dump(), "disposition": "합성 성향"},
         {**Draft().model_dump(), "senior_id": "not-an-authority"},
         "not json",
     ],

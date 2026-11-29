@@ -294,5 +294,13 @@ def test_legacy_active_question_and_partial_draft_still_load(api, db_engine):
     assert following["next_question"]["key"] == "strengths"
     with Session(db_engine) as session, session.begin():
         stored = session.get(Interview, row["id"])
-        stored.status, stored.next_question, stored.draft = "ready", None, {"intro": "가" * 60}
+        stored.status, stored.next_question, stored.draft = (
+            "ready",
+            None,
+            {
+                "intro": "가" * 60,
+                "activity_style": "social",
+                "disposition": "합성 성향",
+            },
+        )
     assert api.get("/api/interviews/" + row["id"]).json()["draft"] == {"intro": "가" * 60}

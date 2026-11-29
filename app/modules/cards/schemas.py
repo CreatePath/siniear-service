@@ -21,14 +21,13 @@ PublicField = Literal[
     "can_share",
     "want_to_learn",
     "activity_goals",
-    "disposition",
     "intro",
     "job_title",
     "region_code",
 ]
 GroupField = Literal["role", "group_intro", "title"]
-VisibleFields = Annotated[list[PublicField], Field(max_length=13)]
-GroupFields = Annotated[list[PublicField | GroupField], Field(max_length=16)]
+VisibleFields = Annotated[list[PublicField], Field(max_length=12)]
+GroupFields = Annotated[list[PublicField | GroupField], Field(max_length=15)]
 
 
 class CardSettings(Input):
