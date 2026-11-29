@@ -19,7 +19,9 @@ docker compose ps
 ## 개발 계정으로 개인 명함 만들기
 
 1. 등록된 합성 회원으로 `POST /api/interviews`를 호출한다. 시작·답변·확정 요청마다 작업별 `Idempotency-Key`를 지정하고 같은 요청을 재시도할 때 키를 유지한다.
-2. 응답의 `next_question.text`를 표시하고 `next_question.key`와 `version`으로 `POST /api/interviews/{interview_id}/answers`에 답변 또는 `skip: true`를 보낸다. 서버가 여섯 주 질문을 정해진 순서와 문구로 제시한다. Gemini는 앞선 답까지 보아도 현재 주제의 프로필을 사실대로 한 줄 적기 어려울 때 보충 질문을 한다. 기준과 예시는 [꼬리 질문 시스템 프롬프트](app/integrations/interview_model.py)의 `FOLLOW_UP_SYSTEM_PROMPT`에 있다. 보충은 주제당 최대 두 번이며 건너뛰면 다음 주제로 넘어간다. 기본 fake에서는 다섯 글자 미만의 답으로 두 차례 보충을 시연할 수 있다. 앱을 다시 열면 보관한 인터뷰 ID로 현재 질문이나 비공개 초안을 조회한다.
+2. 응답의 `next_question.text`를 표시하고 `next_question.key`와 `version`으로 `POST /api/interviews/{interview_id}/answers`에 답변 또는 `skip: true`를 보낸다. Gemini가 첫 질문·주제 순서·보충 질문을 전체 문답에 맞춰 작성한다. [시스템 프롬프트](app/integrations/interview_model.py)의 `CONVERSATION_SYSTEM_PROMPT`가 대화 원칙을 정한다. 주제당 최대 세 질문, 전체 최대 18개이며 이미 답한 주제는 다시 묻지 않고 일찍 마칠 수 있다. 건너뛰면 해당 주제를 마친다. 시작·건너뛰기도 모델 호출이 발생하므로 503이면 같은 멱등 키로 재시도한다. 기본 fake는 외부 호출 없는 정해진 예시이며 다섯 글자 미만의 답으로 두 차례 보충을 시연할 수 있다. 앱 복귀 시 인터뷰 ID로 현재 질문·비공개 초안을 조회한다.
+
+   새 `draft`는 activity_style, experience, strengths, interests, can_share, want_to_learn, activity_goals, disposition, intro를 모두 포함한다. 문자열·선택값에 근거가 없으면 null, 목록은 []다. 경험·성향·목록 원소는 24자, 목록은 3개, 소개는 48자로 제한한다. 누락·형식 오류는 한 번 재생성하고 계속 실패하면 503이다. 미응답 사실을 만들어 채우지 않는다. 기존 부분 초안과 질문 키는 호환되며 DB 마이그레이션은 없다. FE는 초안을 본인에게 보여주고 확인한 값만 확정 요청에 포함한다.
 3. `ready` 상태에서 사용자가 고친 `profile`, 템플릿, 공개 항목, 인터뷰·프로필·카드 버전을 같은 본문으로 `/preview`와 `/confirm`에 차례로 보낸다. 최초 확정은 `card_version: null`이다. 새 초안 생성 기준은 [요약 시스템 프롬프트](app/integrations/interview_model.py)의 `SUMMARY_SYSTEM_PROMPT`에 있다. 미리보기는 상태를 변경하지 않는다.
 4. `GET /api/me/cards`로 결과를 조회한다. 프로필·명함 수정 시 최근 버전을 따옴표로 감싼 `If-Match`를 보낸다.
 

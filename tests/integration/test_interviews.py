@@ -1,11 +1,17 @@
+import json
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 from threading import Barrier
 
+import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.db.models.interview import InterviewTurn
+from app.core.config import get_settings
+from app.db.models.interview import Interview, InterviewTurn
+from app.db.models.registration import IdempotencyRecord
 from app.integrations import interview_model
+from app.modules.interviews.schemas import Draft
 from tests.integration.conftest import auth
 
 
@@ -52,7 +58,7 @@ def test_private_interview_follow_up_skip_and_retry(api, monkeypatch):
         def fail(*_, **kwargs):
             raise interview_model.unavailable()
 
-        patch.setattr(interview_model, "follow_up", fail)
+        patch.setattr(interview_model, "next_question", fail)
         assert answer(api, row, "first", answer="목공").status_code == 503
     assert api.get(path).json() == row
     follow = answer(api, row, "first", answer="목공").json()
@@ -72,26 +78,29 @@ def test_withdraw_while_model_is_processing(api, monkeypatch, db_engine):
         assert api.delete("/api/users/me").status_code == 204
         return None
 
-    monkeypatch.setattr(interview_model, "follow_up", withdraw)
+    monkeypatch.setattr(interview_model, "next_question", withdraw)
     assert answer(api, row, "late", answer="가상의 활동").status_code == 404
     with Session(db_engine) as session:
         assert session.scalar(select(func.count()).select_from(InterviewTurn)) == 0
 
 
-def test_two_answers_to_same_question(api, db_engine, monkeypatch):
+@pytest.mark.parametrize(
+    "keys, expected", [(["a", "b"], [200, 409]), (["same", "same"], [200, 200])]
+)
+def test_two_answers_to_same_question(api, db_engine, monkeypatch, keys, expected):
     row = start(api)
     barrier = Barrier(2)
 
     def analyze(*_, **kwargs):
         barrier.wait(timeout=4)
-        return None
+        return {"key": "interests", "kind": "main", "text": "합성 질문"}
 
-    monkeypatch.setattr(interview_model, "follow_up", analyze)
+    monkeypatch.setattr(interview_model, "next_question", analyze)
     with ThreadPoolExecutor(2) as pool:
-        results = list(
-            pool.map(lambda key: answer(api, row, key, answer="가상의 취미 활동"), ["a", "b"])
-        )
-    assert sorted(r.status_code for r in results) == [200, 409]
+        results = list(pool.map(lambda key: answer(api, row, key, answer="가상의 취미 활동"), keys))
+    assert sorted(r.status_code for r in results) == expected
+    if keys[0] == keys[1]:
+        assert results[0].json() == results[1].json()
     with Session(db_engine) as session:
         assert session.scalar(select(func.count()).select_from(InterviewTurn)) == 1
 
@@ -116,31 +125,172 @@ def test_all_six_topics_allow_at_most_two_follow_ups(api):
     assert row["status"] == "ready" and row["next_question"] is None
 
 
-def test_fixed_main_questions_do_not_need_model_on_start_or_skip(api, monkeypatch):
-    def unexpected(*args, **kwargs):
-        raise AssertionError("시작 및 건너뛰기는 모델을 호출하지 않습니다.")
+def test_model_controls_start_and_skip_and_replay_does_not_regenerate(api, monkeypatch):
+    histories = []
 
-    monkeypatch.setattr(interview_model, "follow_up", unexpected)
+    def question(turns):
+        histories.append(turns)
+        return {
+            "key": "interests" if not turns else "want_to_learn",
+            "kind": "main",
+            "text": "합성 대화 질문",
+        }
+
+    monkeypatch.setattr(interview_model, "next_question", question)
     row = start(api)
-    assert row["next_question"]["text"] == "은퇴 전에는 어떤 일을 하셨나요?"
+    assert row["next_question"]["key"] == "interests"
     assert start(api) == row
-    row = answer(api, row, "skip", skip=True).json()
-    assert row["next_question"]["text"] == "지금 자신 있거나 잘하는 일은 무엇인가요?"
+    assert len(histories) == 1
+    following = answer(api, row, "skip", skip=True).json()
+    assert following["next_question"]["key"] == "want_to_learn"
+    assert histories[1] == [{"question": row["next_question"], "answer": None}]
+    assert answer(api, row, "skip", skip=True).json() == following
+    assert len(histories) == 2
 
 
-def test_repeated_or_main_question_from_model_advances_to_fixed_topic(api, monkeypatch):
-    replies = iter(
+def test_start_model_failure_has_no_partial_session_and_can_retry(api, monkeypatch, db_engine):
+    with monkeypatch.context() as patch:
+
+        def fail(*args, **kwargs):
+            raise interview_model.unavailable()
+
+        patch.setattr(interview_model, "next_question", fail)
+        assert api.post("/api/interviews", headers={"Idempotency-Key": "begin"}).status_code == 503
+    with Session(db_engine) as session:
+        assert session.scalar(select(func.count()).select_from(Interview)) == 0
+        assert session.scalar(select(func.count()).select_from(IdempotencyRecord)) == 0
+    assert start(api)["status"] == "active"
+
+
+def test_same_key_concurrent_starts_create_one_session(api, monkeypatch, db_engine):
+    barrier = Barrier(2)
+    original = interview_model.next_question
+
+    def question(turns):
+        barrier.wait(timeout=4)
+        return original(turns)
+
+    monkeypatch.setattr(interview_model, "next_question", question)
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: start(api), range(2)))
+    assert results[0] == results[1]
+    with Session(db_engine) as session:
+        assert session.scalar(select(func.count()).select_from(Interview)) == 1
+
+
+def test_withdraw_while_first_question_is_processing(api, monkeypatch, db_engine):
+    original = interview_model.next_question
+
+    def question(turns):
+        assert api.delete("/api/users/me").status_code == 204
+        return original(turns)
+
+    monkeypatch.setattr(interview_model, "next_question", question)
+    assert api.post("/api/interviews", headers={"Idempotency-Key": "begin"}).status_code == 404
+    with Session(db_engine) as session:
+        assert session.scalar(select(func.count()).select_from(Interview)) == 0
+
+
+def test_summary_failure_does_not_consume_last_answer(api, monkeypatch, db_engine):
+    row = start(api)
+    while row["next_question"]["key"] != "activity_goals":
+        row = answer(api, row, str(row["version"]), skip=True).json()
+    with monkeypatch.context() as patch:
+
+        def fail(*args, **kwargs):
+            raise interview_model.unavailable()
+
+        patch.setattr(interview_model, "summarize", fail)
+        assert answer(api, row, "last", answer="가상의 활동").status_code == 503
+    assert api.get("/api/interviews/" + row["id"]).json() == row
+    result = answer(api, row, "last", answer="가상의 활동").json()
+    assert result["status"] == "ready"
+    assert result["draft"]["experience"] is None
+    assert result["draft"]["strengths"] == []
+    assert result["draft"]["activity_goals"] == ["가상의 활동"]
+    assert answer(api, row, "last", answer="가상의 활동").json() == result
+    with Session(db_engine) as session:
+        assert session.scalar(select(func.count()).select_from(InterviewTurn)) == 6
+
+
+def test_gemini_conversation_and_repaired_draft_through_api(api, monkeypatch, db_engine):
+    monkeypatch.setenv("INTERVIEW_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_INTERVIEW_MODEL", "test-model")
+    monkeypatch.setenv("GEMINI_API_KEY", "fixture")
+    get_settings.cache_clear()
+    draft = {**Draft().model_dump(), "experience": "합성 재배 경험", "want_to_learn": ["합성 악기"]}
+    outputs = iter(
         [
-            "어떤 공구를 사용하셨나요?",
-            "어떤 공구를 사용하셨나요?",
-            "새롭게 배우고 싶은 것은 무엇인가요?",
+            {
+                "topic": "want_to_learn",
+                "text": "새로 배우고 싶은 것이 있으세요?",
+                "covered_topics": [],
+            },
+            {
+                "topic": "experience",
+                "text": "악기를 배우고 싶으시군요. 전에는 어떤 일을 하셨나요?",
+                "covered_topics": ["want_to_learn"],
+            },
+            {"topic": None, "text": None, "covered_topics": list(interview_model.TOPICS)},
+            {"experience": "합성 재배 경험"},
+            draft,
         ]
     )
-    monkeypatch.setattr(interview_model, "follow_up", lambda *args, **kwargs: next(replies))
+    requests = []
+
+    def respond(request, timeout):
+        requests.append(json.loads(request.data))
+        return BytesIO(
+            json.dumps(
+                {
+                    "candidates": [
+                        {
+                            "finishReason": "STOP",
+                            "content": {"parts": [{"text": json.dumps(next(outputs))}]},
+                        }
+                    ]
+                }
+            ).encode()
+        )
+
+    monkeypatch.setattr(interview_model, "urlopen", respond)
     row = start(api)
-    row = answer(api, row, "one", answer="공구를 수리했어요.").json()
-    assert row["next_question"]["text"] == "어떤 공구를 사용하셨나요?"
-    row = answer(api, row, "two", answer="망치요.").json()
-    assert row["next_question"]["text"] == "지금 자신 있거나 잘하는 일은 무엇인가요?"
-    row = answer(api, row, "three", answer="도색도 해요.").json()
-    assert row["next_question"]["text"] == "요즘 관심이 가는 일은 무엇인가요?"
+    assert row["next_question"]["key"] == "want_to_learn"
+    assert start(api) == row
+    row = answer(api, row, "learn", answer="합성 악기를 배우고 싶어요.").json()
+    assert row["next_question"]["key"] == "experience"
+    response = answer(
+        api,
+        row,
+        "finish",
+        answer="합성 재배를 했어요. 다른 관심이나 강점, 나누거나 함께할 활동은 아직 모르겠어요.",
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "ready" and result["next_question"] is None
+    assert result["draft"] == draft
+    assert api.get("/api/interviews/" + row["id"]).json() == result
+    assert api.get("/api/interviews/" + row["id"], headers=auth("other")).status_code == 404
+    assert len(requests) == 5
+    with Session(db_engine) as session:
+        stored = session.get(Interview, row["id"])
+        assert stored.draft == draft
+        assert session.scalar(select(func.count()).select_from(InterviewTurn)) == 2
+
+
+def test_legacy_active_question_and_partial_draft_still_load(api, db_engine):
+    row = start(api)
+    with Session(db_engine) as session, session.begin():
+        stored = session.get(Interview, row["id"])
+        stored.next_question = {
+            "key": "experience",
+            "kind": "main",
+            "text": "은퇴 전에는 어떤 일을 하셨나요?",
+        }
+    row = api.get("/api/interviews/" + row["id"]).json()
+    following = answer(api, row, "legacy", answer="가상의 재배 경험").json()
+    assert following["next_question"]["key"] == "strengths"
+    with Session(db_engine) as session, session.begin():
+        stored = session.get(Interview, row["id"])
+        stored.status, stored.next_question, stored.draft = "ready", None, {"intro": "가" * 60}
+    assert api.get("/api/interviews/" + row["id"]).json()["draft"] == {"intro": "가" * 60}

@@ -2,45 +2,10 @@ from sqlalchemy import select
 
 from app.core.errors import DomainError
 from app.core.idempotency import remember, replay
-from app.db.models.identity import Senior
+from app.db.models.identity import Senior, User
 from app.db.models.interview import Interview, InterviewTurn
 from app.integrations import interview_model
 from app.modules.interviews.schemas import InterviewView
-
-QUESTIONS = {
-    "experience": "은퇴 전에는 어떤 일을 하셨나요?",
-    "strengths": "지금 자신 있거나 잘하는 일은 무엇인가요?",
-    "interests": "요즘 관심이 가는 일은 무엇인가요?",
-    "can_share": "다른 사람에게 나누거나 가르쳐 주고 싶은 것은 무엇인가요?",
-    "want_to_learn": "새롭게 배우고 싶은 것은 무엇인가요?",
-    "activity_goals": "어떤 모임에서 무엇을 함께하고 싶으세요?",
-}
-
-
-def main_question(key):
-    return {"key": key, "kind": "main", "text": QUESTIONS[key]}
-
-
-def next_question(turns):
-    current = turns[-1]["question"]
-    topic = current["key"].partition(".")[0]
-    topic_questions = [
-        t["question"] for t in turns if t["question"]["key"].partition(".")[0] == topic
-    ]
-    asked = sum(q["kind"] == "follow_up" for q in topic_questions)
-    if turns[-1]["answer"] is not None and asked < 2:
-        follow = interview_model.follow_up(turns, QUESTIONS[topic], remaining=2 - asked)
-        if (
-            follow
-            and follow not in QUESTIONS.values()
-            and all(q["text"] != follow for q in topic_questions)
-        ):
-            suffix = ".detail" if asked == 0 else ".detail2"
-            return {"key": topic + suffix, "kind": "follow_up", "text": follow}
-
-    topics = list(QUESTIONS)
-    index = topics.index(topic) + 1
-    return main_question(topics[index]) if index < len(topics) else None
 
 
 def owned(session, senior_id, interview_id, *, lock=False):
@@ -62,16 +27,38 @@ def start(session, actor, key):
     with session.begin():
         record = replay(session, *args)
         if record:
-            row = owned(session, actor.senior_id, record.resource_id)
-        else:
-            row = Interview(
-                senior_id=actor.senior_id,
-                next_question=main_question(next(iter(QUESTIONS))),
-                profile_version=session.get(Senior, actor.senior_id).version,
-            )
-            session.add(row)
-            session.flush()
-            remember(session, *args, 201, {}, resource_id=row.id)
+            return InterviewView.model_validate(owned(session, actor.senior_id, record.resource_id))
+
+    # External I/O must not hold an advisory/row lock or resurrect a withdrawn profile.
+    question = interview_model.next_question([])
+    with session.begin():
+        record = replay(session, *args)
+        if record:
+            return InterviewView.model_validate(owned(session, actor.senior_id, record.resource_id))
+        user = session.scalar(
+            select(User)
+            .where(User.id == actor.user_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if user is None or user.withdrawn_at is not None:
+            raise DomainError(404, "PROFILE_NOT_FOUND", "프로필을 찾을 수 없습니다.")
+        senior = session.scalar(
+            select(Senior)
+            .where(Senior.id == actor.senior_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if senior is None:
+            raise DomainError(404, "PROFILE_NOT_FOUND", "프로필을 찾을 수 없습니다.")
+        row = Interview(
+            senior_id=actor.senior_id,
+            next_question=question,
+            profile_version=senior.version,
+        )
+        session.add(row)
+        session.flush()
+        remember(session, *args, 201, {}, resource_id=row.id)
         return InterviewView.model_validate(row)
 
 
@@ -104,7 +91,7 @@ def answer(session, actor, interview_id, data, key):
         current = row.next_question
         turns.append({"question": current, "answer": data.answer})
 
-    following = next_question(turns)
+    following = interview_model.next_question(turns)
     draft = interview_model.summarize(turns) if following is None else None
 
     with session.begin():
