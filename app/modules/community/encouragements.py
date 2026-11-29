@@ -8,7 +8,7 @@ from app.core.errors import DomainError
 from app.core.idempotency import remember, replay
 from app.core.pagination import paginate
 from app.db.models import Group, Meeting, Registration
-from app.db.models.encouragement import Encouragement, EncouragementReport, MessageTag, Tag
+from app.db.models.encouragement import Encouragement, MessageTag, Tag
 from app.db.models.exchange import Exchange
 from app.db.models.interview import Card
 from app.db.models.membership import Membership
@@ -174,26 +174,6 @@ def remove(session, message_id, author_id):
         message = authored(session, message_id, author_id)
         if message.deleted_at is None:
             message.deleted_at = now()
-
-
-def report(session, message_id, recipient_id):
-    with session.begin():
-        message = session.scalar(
-            select(Encouragement.id)
-            .where(
-                Encouragement.id == message_id,
-                Encouragement.recipient_id == recipient_id,
-                Encouragement.deleted_at.is_(None),
-            )
-            .with_for_update()
-        )
-        if not message:
-            raise missing()
-        session.execute(
-            insert(EncouragementReport)
-            .values(message_id=message_id, reporter_id=recipient_id)
-            .on_conflict_do_nothing()
-        )
 
 
 def received_messages(group_id, recipient_id):

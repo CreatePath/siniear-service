@@ -1,4 +1,4 @@
-"""동호회 일정별 응원, 받은 태그와 신고."""
+"""동호회 일정별 응원 메시지와 받은 태그."""
 
 from alembic import op
 
@@ -33,16 +33,9 @@ def upgrade():
             received_at timestamptz NOT NULL DEFAULT now(),
             PRIMARY KEY (message_id, tag)
         );
-        CREATE TABLE encouragement_reports (
-            message_id uuid NOT NULL REFERENCES encouragement_messages(id) ON DELETE CASCADE,
-            reporter_id uuid NOT NULL REFERENCES seniors(id),
-            created_at timestamptz NOT NULL DEFAULT now(),
-            PRIMARY KEY (message_id, reporter_id)
-        );
     """)
 
 
 def downgrade():
-    op.drop_table("encouragement_reports")
     op.drop_table("encouragement_message_tags")
     op.drop_table("encouragement_messages")

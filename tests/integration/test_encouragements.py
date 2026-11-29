@@ -3,13 +3,11 @@ from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import Registration
-from app.db.models.encouragement import EncouragementReport
 from app.modules.community import encouragements
-from app.modules.community.moderation import moderate
 from scripts.seed_dev import ids
 from tests.integration.conftest import auth, join
 from tests.integration.test_exchange_book import offer, personal
@@ -123,7 +121,7 @@ def test_eligibility_and_window(api, club, monkeypatch, db_engine):
     assert send(api, mid, peer).status_code == 404
 
 
-def test_rank_scope_reports_and_moderation(api, club, monkeypatch, db_engine):
+def test_rank_and_inbox_by_group(api, club, monkeypatch):
     group, mine, peer = club
     exchange(api, mine, peer)
     second_group = create_group(api)["id"]
@@ -176,20 +174,8 @@ def test_rank_scope_reports_and_moderation(api, club, monkeypatch, db_engine):
     ).json()
     assert edit["created_at"] == original["created_at"] and edit["text"] is None
     assert rank(peer) == ["kind", "warmhearted", "positive"]
-    with Session(db_engine) as session, session.begin(), pytest.raises(ValueError):
-        moderate(session, "delete", UUID(original["id"]), 2)
     at += timedelta(days=5)
-    assert api.post(path + "/reports").status_code == 404
-    for _ in range(2):
-        assert api.post(path + "/reports", headers=auth("member")).status_code == 204
-    assert len(received()["items"]) == 2
-    with Session(db_engine) as session, session.begin():
-        assert session.scalar(select(func.count()).select_from(EncouragementReport)) == 1
-        assert moderate(session, "list") == original["id"]
-        assert "warmhearted" in moderate(session, "show", UUID(original["id"]))
-        with pytest.raises(ValueError):
-            moderate(session, "delete", UUID(original["id"]), 1)
-        moderate(session, "delete", UUID(original["id"]), 2)
+    assert api.delete(path).status_code == 204
     assert rank(peer) == ["kind", "positive"]
     assert received()["items"] == [second_message]
     assert api.delete("/api/encouragements/" + second_message["id"]).status_code == 204
@@ -226,27 +212,13 @@ def test_concurrent_creation_edit_and_delete(api, club, monkeypatch):
     )
 
 
-def test_report_review_racing_edit_and_membership_loss(api, club, monkeypatch, db_engine):
+def test_membership_loss(api, club, monkeypatch):
     group, mine, peer = club
     exchange(api, mine, peer)
     mid, end = group_meeting(api, group)
     monkeypatch.setattr(encouragements, "now", lambda: end)
     message = send(api, mid, peer).json()
     path = "/api/encouragements/" + message["id"]
-    assert api.post(path + "/reports", headers=auth("member")).status_code == 204
-
-    def review_delete():
-        with Session(db_engine) as session, session.begin():
-            try:
-                moderate(session, "delete", UUID(message["id"]), 1)
-            except ValueError:
-                return False
-            return True
-
-    with ThreadPoolExecutor(2) as pool:
-        review = pool.submit(review_delete)
-        edit = pool.submit(api.put, path, headers={"If-Match": '"1"'}, json={"tags": ["fun"]})
-        assert (review.result(), edit.result().status_code) in {(True, 404), (False, 200)}
     assert (
         api.delete(f"/api/groups/{group}/memberships/me", headers=auth("member")).status_code == 204
     )

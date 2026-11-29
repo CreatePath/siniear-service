@@ -47,11 +47,3 @@ def inbox(
     group_id: UUID, actor: Actor, session: Database, limit: Limit = 20, cursor: Cursor = None
 ) -> Inbox:
     return encouragements.inbox(session, group_id, actor.senior_id, limit, cursor)
-
-
-@router.post(
-    "/encouragements/{message_id}/reports", status_code=204, dependencies=[Depends(empty_request)]
-)
-def report(message_id: UUID, actor: Actor, session: Database):
-    encouragements.report(session, message_id, actor.senior_id)
-    return Response(status_code=204)

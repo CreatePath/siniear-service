@@ -67,12 +67,3 @@ class MessageTag(Base):
     received_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
-
-
-class EncouragementReport(Base):
-    __tablename__ = "encouragement_reports"
-    message_id: Mapped[UUID] = mapped_column(
-        ForeignKey("encouragement_messages.id", ondelete="CASCADE"), primary_key=True
-    )
-    reporter_id: Mapped[UUID] = mapped_column(ForeignKey("seniors.id"), primary_key=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
