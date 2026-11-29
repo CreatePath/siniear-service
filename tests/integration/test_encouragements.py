@@ -248,3 +248,80 @@ def test_author_delete_promotes_fourth_tag(api, club, monkeypatch):
         "positive",
         "warmhearted",
     ]
+
+
+def test_member_inbox_without_exchange_or_registration(api, club, monkeypatch):
+    group, mine, peer = club
+    exchange(api, mine, peer)
+    first, end = group_meeting(api, group)
+    second, later = group_meeting(api, group)
+    second_group = create_group(api)["id"]
+    join(api, second_group)
+    other_mine = group_card(api, second_group, "owner")
+    other_peer = group_card(api, second_group, "member")
+    exchange(api, other_mine, other_peer)
+    outside, outside_end = group_meeting(api, second_group)
+    at = max(end, later, outside_end)
+    monkeypatch.setattr(encouragements, "now", lambda: at)
+    older = send(api, first, peer, text="첫 번째 응원").json()
+    at += timedelta(seconds=1)
+    newer = send(api, second, peer, key="second", tags=["fun"]).json()
+    assert send(api, outside, other_peer, key="outside", tags=["positive"]).status_code == 201
+
+    members = f"/api/groups/{group}/members"
+    target = members + f"/{ids('member')[1]}/encouragements"
+    viewer = auth("other")
+    assert api.get(target, headers=viewer).status_code == 403
+    assert api.get(members, headers=viewer).status_code == 403
+    join(api, group, "other")
+    page = api.get(members, headers=viewer, params={"limit": 2}).json()
+    tail = api.get(
+        members, headers=viewer, params={"limit": 2, "cursor": page["next_cursor"]}
+    ).json()
+    people = page["items"] + tail["items"]
+    assert {p["senior_id"] for p in people} == {
+        str(ids(w)[1]) for w in ("owner", "member", "other")
+    }
+    assert all(set(p) == {"senior_id", "nickname"} for p in people)
+    assert (
+        api.get(members + f"/{ids('unverified')[1]}/encouragements", headers=viewer).status_code
+        == 404
+    )
+    assert (
+        api.get(
+            f"/api/groups/{second_group}/members/{ids('member')[1]}/encouragements", headers=viewer
+        ).status_code
+        == 403
+    )
+
+    result = api.get(target, headers=viewer, params={"limit": 1}).json()
+    assert result["items"] == [newer]
+    totals = {row["tag"]: row["count"] for row in result["tag_counts"]}
+    assert totals["kind"] == totals["fun"] == 1 and sum(totals.values()) == 2
+    follow = {"cursor": result["next_cursor"]}
+    assert api.get(target, headers=viewer, params=follow).json()["items"] == [older]
+    assert api.get(target, headers=auth("owner"), params=follow).status_code == 422
+    assert (
+        api.get(
+            members + f"/{ids('owner')[1]}/encouragements", headers=viewer, params=follow
+        ).status_code
+        == 422
+    )
+    message = "/api/encouragements/" + older["id"]
+    assert (
+        api.put(message, headers={**viewer, "If-Match": '"1"'}, json={"tags": ["fun"]}).status_code
+        == 404
+    )
+    assert api.delete(message, headers=viewer).status_code == 404
+    assert api.delete(message).status_code == 204
+    assert api.get(target, headers=viewer).json()["items"] == [newer]
+    assert (
+        api.delete(f"/api/groups/{group}/memberships/me", headers=auth("member")).status_code == 204
+    )
+    assert api.get(target, headers=viewer).status_code == 404
+    assert str(ids("member")[1]) not in {
+        r["senior_id"] for r in api.get(members, headers=viewer).json()["items"]
+    }
+    assert api.patch(f"/api/groups/{group}", json={"status": "closed"}).status_code == 200
+    assert api.get(members, headers=viewer).status_code == 403
+    assert api.get(target, headers=viewer).status_code == 403
