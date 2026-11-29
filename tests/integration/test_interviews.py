@@ -105,7 +105,7 @@ def test_two_answers_to_same_question(api, db_engine, monkeypatch, keys, expecte
         assert session.scalar(select(func.count()).select_from(InterviewTurn)) == 1
 
 
-def test_all_six_topics_allow_at_most_two_follow_ups(api):
+def test_all_six_topics_allow_at_most_four_follow_ups(api, db_engine):
     row = start(api)
     topics = [
         "experience",
@@ -117,12 +117,14 @@ def test_all_six_topics_allow_at_most_two_follow_ups(api):
     ]
     for topic in topics:
         assert row["next_question"]["key"] == topic
-        for suffix in (".detail", ".detail2"):
+        for suffix in (".detail", ".detail2", ".detail3", ".detail4"):
             row = answer(api, row, str(row["version"]), answer="목공").json()
             assert row["next_question"]["kind"] == "follow_up"
             assert row["next_question"]["key"] == topic + suffix
         row = answer(api, row, str(row["version"]), answer="목공").json()
     assert row["status"] == "ready" and row["next_question"] is None
+    with Session(db_engine) as session:
+        assert session.scalar(select(func.count()).select_from(InterviewTurn)) == 30
 
 
 def test_model_controls_start_and_skip_and_replay_does_not_regenerate(api, monkeypatch):

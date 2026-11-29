@@ -143,7 +143,7 @@ def main():
                     result["draft"] = invoke(interview_model.summarize)
                     result["status"] = "complete"
                     break
-                if len(result["turns"]) >= 18:
+                if len(result["turns"]) >= interview_model.MAX_QUESTIONS:
                     raise RuntimeError("Question limit exceeded")
                 topic = question["key"].partition(".")[0]
                 answers = CASES[name][topic]

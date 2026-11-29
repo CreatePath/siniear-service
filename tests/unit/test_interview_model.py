@@ -110,7 +110,10 @@ def test_cannot_finish_without_a_first_question(gemini):
     "turns",
     [
         [turn(answer=None)],
-        [turn(), turn("experience.detail"), turn("experience.detail2")],
+        [
+            turn("experience" + suffix)
+            for suffix in ("", ".detail", ".detail2", ".detail3", ".detail4")
+        ],
     ],
 )
 def test_skipped_or_exhausted_topic_cannot_be_reopened(gemini, turns):
@@ -125,6 +128,43 @@ def test_all_skipped_finishes_without_fabrication_or_model_call(gemini):
     assert interview_model.next_question(turns) is None
     assert interview_model.summarize(turns) == Draft().model_dump()
     assert requests == []
+
+
+def test_gemini_allows_five_unique_questions_per_topic_then_finishes(gemini):
+    topics = (
+        "experience",
+        "strengths",
+        "interests",
+        "can_share",
+        "want_to_learn",
+        "activity_goals",
+    )
+    outputs = [
+        step(topic, f"합성 {topic} 질문 {number}") for topic in topics for number in range(1, 6)
+    ]
+    requests = gemini(*outputs)
+    turns = []
+    for topic in topics:
+        for suffix in ("", ".detail", ".detail2", ".detail3", ".detail4"):
+            question = interview_model.next_question(turns)
+            assert question["key"] == topic + suffix
+            assert question["kind"] == ("main" if not suffix else "follow_up")
+            turns.append({"question": question, "answer": "합성 답변"})
+    assert interview_model.next_question(turns) is None
+    assert len(requests) == 30
+
+
+def test_playground_accepts_thirty_turns_and_rejects_thirty_one():
+    from scripts.interview_playground import Conversation
+
+    turns = [
+        turn(topic + suffix)
+        for topic in interview_model.TOPICS
+        for suffix in ("", ".detail", ".detail2", ".detail3", ".detail4")
+    ]
+    assert len(Conversation(turns=turns).turns) == 30
+    with pytest.raises(ValidationError):
+        Conversation(turns=[*turns, turn()])
 
 
 def test_summary_repairs_missing_fields_and_retains_explicit_unknowns(gemini):

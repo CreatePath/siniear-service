@@ -34,7 +34,7 @@ class Turn(Input):
 
 
 class Conversation(Input):
-    turns: list[Turn] = Field(max_length=18)
+    turns: list[Turn] = Field(max_length=interview_model.MAX_QUESTIONS)
 
 
 @app.middleware("http")
