@@ -18,7 +18,7 @@ def test_profile_design_preview_confirm_delete_recreate(api, db_engine):
     path = f"/api/seniors/{ids('owner')[1]}"
     version = {"If-Match": '"1"'}
     for invalid in [
-        {"name": "임의 이름"},
+        {"name": " "},
         {"card_name_mode": "name"},
         {"activity_style": ["social"]},
         {"activity_style": "unknown"},

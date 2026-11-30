@@ -30,17 +30,27 @@ class ProfileFields(Input):
 
 
 class ProfileCreate(ProfileFields):
-    nickname: Name
+    name: Name | None = None
+    nickname: Name | None = None
     region_code: Region
+
+    @model_validator(mode="after")
+    def require_display_name(self):
+        if self.nickname is None:
+            if self.name is None:
+                raise ValueError("이름 또는 닉네임이 필요합니다.")
+            self.nickname = self.name
+        return self
 
 
 class ProfileEdits(ProfileFields):
+    name: Name | None = None
     nickname: Name | None = None
     region_code: Region | None = None
 
     @model_validator(mode="after")
     def required_values(self):
-        for key in ("nickname", "region_code"):
+        for key in ("name", "nickname", "region_code"):
             if key in self.model_fields_set and getattr(self, key) is None:
                 raise ValueError("필수 항목은 지울 수 없습니다.")
         return self
@@ -57,6 +67,7 @@ class ProfilePatch(ProfileEdits):
 class Profile(ProfileCreate):
     model_config = ConfigDict(from_attributes=True)
     name: str | None
+    nickname: Name
     id: UUID
     user_id: UUID
     version: int
@@ -73,16 +84,25 @@ def check_photo(session, user_id, photo_id):
         raise DomainError(422, "VALIDATION_ERROR", "본인이 등록한 프로필 사진을 선택해 주세요.")
 
 
-def check_name(mode, verified_name):
-    if mode == "name" and not verified_name:
-        raise DomainError(422, "VALIDATION_ERROR", "인증된 이름이 필요합니다.")
+def check_name(mode, name):
+    if mode == "name" and not name:
+        raise DomainError(422, "VALIDATION_ERROR", "이름을 먼저 입력해 주세요.")
+
+
+def profile_changes(senior, edits):
+    values = edits.model_dump(exclude_unset=True)
+    # Preserve the original display name for profiles created before names were editable.
+    if senior.name is None and "name" not in values and "nickname" in values:
+        if values["nickname"] != senior.nickname:
+            values["name"] = senior.nickname
+    check_name(values.get("card_name_mode", senior.card_name_mode), values.get("name", senior.name))
+    return values
 
 
 def edit_profile(session, senior, edits, version):
     if senior.version != version:
         raise DomainError(409, "PROFILE_CHANGED", "프로필이 변경되었습니다.")
-    values = edits.model_dump(exclude_unset=True)
-    check_name(values.get("card_name_mode"), senior.name)
+    values = profile_changes(senior, edits)
     check_photo(session, senior.user_id, values.get("photo_id"))
     for field, value in values.items():
         setattr(senior, field, value)

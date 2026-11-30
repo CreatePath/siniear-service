@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 import pytest
 from sqlalchemy import func, select
@@ -7,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.models import User
-from app.db.models.identity import RefreshSession
+from app.db.models.identity import RefreshSession, Senior
 from app.integrations import kakao
 from tests.integration.test_groups_meetings import create_group, meeting_data
 
@@ -103,6 +104,54 @@ def test_member_onboarding_and_ownership(api, sign_in):
     assert api.patch(path, headers=edit_headers, json={"region_code": "B"}).json()["version"] == 2
     assert api.patch(path, headers=edit_headers, json={"nickname": "합성"}).status_code == 409
     assert api.get("/api/groups", headers=actor).status_code == 200
+
+
+@pytest.mark.parametrize("nickname", [None, "합성 별명"])
+def test_name_onboarding_and_independent_edits(api, db_engine, sign_in, nickname):
+    actor = bearer(sign_in()["access_token"])
+    body = {"name": "  합성 이름  ", "region_code": "TEST"}
+    if nickname is not None:
+        body["nickname"] = nickname
+    created = api.post("/api/seniors", headers=actor, json=body)
+    assert created.status_code == 201, created.text
+    senior = created.json()
+    assert senior["name"] == "합성 이름"
+    assert senior["nickname"] == (nickname or "합성 이름")
+    path = "/api/seniors/" + senior["id"]
+    assert api.get(path, headers=actor).json() == senior
+
+    for version, edits, expected in (
+        (1, {"nickname": "새 별명"}, ("합성 이름", "새 별명")),
+        (2, {"name": "새 이름"}, ("새 이름", "새 별명")),
+        (3, {"nickname": "다음 별명"}, ("새 이름", "다음 별명")),
+        (4, {"name": "최종 이름", "nickname": "최종 별명"}, ("최종 이름", "최종 별명")),
+    ):
+        headers = {**actor, "If-Match": f'"{version}"'}
+        response = api.patch(path, headers=headers, json=edits)
+        assert response.status_code == 200, response.text
+        current = api.get(path, headers=actor).json()
+        assert current == response.json()
+        assert (current["name"], current["nickname"]) == expected
+        assert current["version"] == version + 1
+        assert api.patch(path, headers=headers, json=edits).status_code == 409
+
+    with Session(db_engine) as session:
+        stored = session.get(Senior, UUID(senior["id"]))
+        assert (stored.name, stored.nickname) == ("최종 이름", "최종 별명")
+
+
+def test_profile_create_requires_a_name_or_nickname(api, sign_in):
+    actor = bearer(sign_in()["access_token"])
+    for names in ({}, {"name": None}, {"name": " "}, {"nickname": " "}):
+        result = api.post("/api/seniors", headers=actor, json={**names, "region_code": "TEST"})
+        assert result.status_code == 422
+    created = api.post(
+        "/api/seniors",
+        headers=actor,
+        json={"name": "합성 이름", "card_name_mode": "name", "region_code": "TEST"},
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["name"] == created.json()["nickname"] == "합성 이름"
 
 
 def test_expired_sessions_and_withdrawal_before_profile(api, db_engine, sign_in):
