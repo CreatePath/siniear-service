@@ -8,7 +8,7 @@ from app.modules.cards.schemas import Confirmed
 from app.modules.cards.service import changed as card_changed
 from app.modules.cards.service import project_card, render_card
 from app.modules.interviews.service import changed, owned
-from app.modules.seniors.profile import Profile, check_name, check_photo, edit_profile
+from app.modules.seniors.profile import Profile, check_photo, edit_profile, profile_changes
 
 
 def check_versions(row, senior, card, data):
@@ -28,10 +28,9 @@ def preview(session, actor, interview_id, data):
             select(Card).where(Card.senior_id == senior.id, Card.membership_id.is_(None))
         )
         check_versions(row, senior, card, data)
-        edits = data.profile.model_dump(exclude_unset=True)
+        edits = profile_changes(senior, data.profile)
         check_photo(session, senior.user_id, edits.get("photo_id"))
         proposed = Profile.model_validate(senior).model_copy(update=edits)
-        check_name(proposed.card_name_mode, proposed.name)
         settings = (
             data
             if not card or "color_code" in data.model_fields_set
